@@ -2354,3 +2354,95 @@ fn balloons_and_their_column_keep_clear_of_the_scroll_bars() {
     drag_between(&mut h, from, from + vec2(0.0, 60.0));
     assert!(top(&h) < before, "a drag of the scroll bar that starts beside a balloon scrolls the page");
 }
+
+/// The centre of body paragraph `i`'s number or bullet, in page points.
+fn label_centre(h: &mut H, i: usize) -> Pos2 {
+    let l = h.state_mut().session.layout();
+    let found = l.pages[0].items.iter().find_map(|it| match it {
+        Placed::Lines { path, para, l0: 0, x, y, .. } if *path == wordcraft_doc::Path::top(i) => {
+            let label = para.label.as_ref()?;
+            Some(pos2(x + label.x + label.width / 2.0, y + para.lines[0].height / 2.0))
+        }
+        _ => None,
+    });
+    found.expect("a label")
+}
+
+/// Two bullets, one a level down and plain text, with the ruler on.
+fn bullets_window() -> (H, u32) {
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("One\nTwo\nBelow\nPlain")), Default::default());
+    a.session.sel = wordcraft_engine::Selection { anchor: Pos::body(0, 0), focus: Pos::body(2, 5) };
+    a.run("para.bullets", json!({})).unwrap();
+    a.session.sel = wordcraft_engine::Selection::caret(Pos::body(2, 0));
+    a.run("para.listLevel", json!({"level": 1})).unwrap();
+    a.run("caret.docStart", json!({})).unwrap();
+    a.run("view.ruler", json!({"value": true})).unwrap();
+    let num = a.session.doc.para_at(&Pos::body(0, 0)).unwrap().props.numbering.unwrap().num;
+    (window_dt(a, Some(1.0 / 60.0)), num)
+}
+
+/// The number's position and the text indent of `level`.
+fn level_at(h: &H, num: u32, level: u8) -> (f32, f32) {
+    let l = h.state().session.doc.numbering.level(num, level).expect("the level");
+    (l.indent - l.hanging, l.indent)
+}
+
+/// #4282: dragging a bullet moves its whole level, and nothing else, in one undo step.
+#[test]
+fn dragging_a_bullet_moves_its_whole_level() {
+    let (mut h, num) = bullets_window();
+    let before = [0, 1, 2].map(|i| label_centre(&mut h, i).x);
+    let (was, below) = (level_at(&h, num, 0), level_at(&h, num, 1));
+    let depth = h.state().session.undo_depth();
+    let c = label_centre(&mut h, 1);
+    let from = page_to_screen(h.state_mut(), 0, c.x, c.y).unwrap();
+    let to = page_to_screen(h.state_mut(), 0, c.x + 36.0, c.y).unwrap();
+    drag_between(&mut h, from, to);
+    assert_eq!(level_at(&h, num, 0), (was.0 + 36.0, was.1 + 36.0));
+    assert_eq!(level_at(&h, num, 1), below, "the level below stays");
+    let after = [0, 1, 2].map(|i| label_centre(&mut h, i).x);
+    assert!((after[0] - before[0] - 36.0).abs() < 0.1 && (after[1] - before[1] - 36.0).abs() < 0.1, "{before:?} {after:?}");
+    assert!((after[2] - before[2]).abs() < 0.1, "{before:?} {after:?}");
+    assert_eq!(h.state().session.undo_depth(), depth + 1, "one undo step");
+    h.state_mut().session.undo();
+    assert_eq!(level_at(&h, num, 0), was);
+}
+
+/// #4282: a click on a bullet marks every item at its level and changes nothing; the ruler then moves the level. With
+/// the caret in the text the ruler moves that paragraph alone.
+#[test]
+fn the_ruler_moves_the_level_picked_by_a_click_on_its_bullet() {
+    let (mut h, num) = bullets_window();
+    let was = level_at(&h, num, 0);
+    let depth = h.state().session.undo_depth();
+    let c = label_centre(&mut h, 1);
+    let at = page_to_screen(h.state_mut(), 0, c.x, c.y).unwrap();
+    click_at(&mut h, at);
+    steps(&mut h, 3);
+    assert_eq!(h.state().session.sel.focus, Pos::body(1, 0));
+    assert_eq!(h.state().session.undo_depth(), depth, "a click changes nothing");
+    let layout = h.state_mut().session.layout();
+    assert_eq!(super::super::list_level::rects(h.state(), &layout).len(), 2, "both items at the level are marked");
+    let px = page_to_screen(h.state_mut(), 0, 36.0, 0.0).unwrap().x - page_to_screen(h.state_mut(), 0, 0.0, 0.0).unwrap().x;
+    let marker = |h: &H| h.query_all_by_label_contains("Left Indent").next().expect("the marker").rect().center();
+    let from = marker(&h);
+    drag_between(&mut h, from, from + vec2(px, 0.0));
+    let now = level_at(&h, num, 0);
+    assert_eq!(now, (was.0 + 36.0, was.1 + 36.0), "the bullet keeps its distance from the text");
+    assert_eq!(h.state().session.undo_depth(), depth + 1, "one undo step");
+    for i in 0..2 {
+        let p = h.state().session.doc.para_at(&Pos::body(i, 0)).unwrap();
+        assert_eq!((p.props.indent_left, p.props.indent_first), (None, None), "item {i} follows the level");
+    }
+
+    h.state_mut().run("caret.right", json!({})).unwrap();
+    steps(&mut h, 3);
+    assert!(h.state().canvas.list_level.is_none(), "moving the caret drops the pick");
+    let from = marker(&h);
+    drag_between(&mut h, from, from + vec2(px, 0.0));
+    assert_eq!(level_at(&h, num, 0), now, "the level stays");
+    let p = h.state().session.doc.para_at(&Pos::body(1, 0)).unwrap();
+    // #5744: the Left Indent marker carries the bullet with the text.
+    assert_eq!(p.props.indent_left, Some(now.1 + 36.0));
+    assert!(p.props.indent_first.is_none_or(|f| (f - (now.0 - now.1)).abs() < 0.01), "{:?}", p.props.indent_first);
+}

@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use wordcraft_doc::props::{TAB_POS_EPS, TabAlign, TabLeader, TabStop};
 use wordcraft_engine::cmd::table_resize::Edge;
 
-use super::{DocLayout, Placed, Ui, WordApp, json};
+use super::{DocLayout, Placed, Ui, WordApp, json, list_level};
 use crate::table_resize::ruler_params;
 
 /// The id a column gap drag runs under: the gap drag reports a phase and no gesture id, and one pointer drives one
@@ -138,6 +138,17 @@ pub(crate) fn page_rulers(app: &mut WordApp, ui: &mut Ui, out: &craft::pages::ui
         drive(app, &output.ruler.edit.events, |app, id, v, last| {
             if let Some(p) = indent_params(&values, v, col_x, w, padding) {
                 live(app, id, |a| {
+                    let mut p = p;
+                    // With a list level picked by its number, the markers move the level (#4282).
+                    if let (Some(level), Value::Object(p)) = (list_level::picked(a), &mut p) {
+                        list_level::ruler_indents(a, &level, p, (values.left_indent - padding.0, values.first_line_indent));
+                        if p.is_empty() {
+                            return;
+                        }
+                        if p.contains_key("right") {
+                            a.session.join_next_undo();
+                        }
+                    }
                     let _ = a.run("para.indents", p);
                 });
             }

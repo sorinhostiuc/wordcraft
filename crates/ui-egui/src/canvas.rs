@@ -45,6 +45,7 @@ mod gridlines;
 mod hf_boundary;
 mod input;
 mod links;
+mod list_level;
 mod navigation;
 mod pages;
 mod reading;
@@ -197,6 +198,10 @@ pub struct CanvasState {
     /// A drag after a double-click, triple-click or Ctrl/⌘+click: the unit it extends by, the
     /// unit first selected, and the last position the pointer hit.
     unit_drag: Option<UnitDrag>,
+    /// The list level picked by a click on its number or bullet (#4282).
+    pub(crate) list_level: Option<list_level::ListLevel>,
+    /// A press on a number or bullet is held; dragging it moves the level.
+    label_drag: Option<list_level::LabelDrag>,
     pub last_highlight: String,
     pub last_font_color: String,
     pub last_shading: String,
@@ -366,6 +371,7 @@ impl CanvasState {
         self.dragging = false;
         self.column_drag = None;
         self.unit_drag = None;
+        self.label_drag = None;
     }
 
     /// Asks for the page's keyboard focus. A request the framework could not take (no page shown yet, or a measuring
@@ -514,6 +520,8 @@ impl Default for CanvasState {
             column_drag: None,
             hf_press_switched: false,
             unit_drag: None,
+            list_level: None,
+            label_drag: None,
             last_highlight: "yellow".into(),
             last_font_color: "C00000".into(),
             last_shading: "FFF2CC".into(),
@@ -658,6 +666,7 @@ fn hold_scroll_for_preview(app: &mut WordApp, offset: &mut (f64, f64)) -> bool {
 
 /// The selection's rects by page, in page points, from the layout `layout` is of (the preview's while one shows).
 fn selection_page_rects(app: &mut WordApp, layout: &DocLayout) -> Vec<(usize, wordcraft_geom::Rect)> {
+    list_level::drop_stale(app);
     if let Some(sel) = preview_sel(app) {
         let (a, b) = sel.ordered();
         if a == b { Vec::new() } else { wordcraft_engine::cmd::table_mouse::selection_rects(layout, page_doc(app), &a, &b, app.session.page_hint) }
@@ -674,7 +683,7 @@ fn selection_page_rects(app: &mut WordApp, layout: &DocLayout) -> Vec<(usize, wo
             }
         }
     } else {
-        Vec::new()
+        list_level::rects(app, layout)
     }
 }
 

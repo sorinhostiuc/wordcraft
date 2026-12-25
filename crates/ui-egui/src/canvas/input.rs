@@ -12,7 +12,7 @@ use craft::ui::style::DataColor;
 use super::links::{field_showing_code, follow_link, is_generated_bookmark_link, link_under};
 use super::revision_tip::revision_under;
 use super::story::{double_click_leaves, enters_header_footer, in_text_box, part_kind, text_box_host};
-use super::{CanvasState, DocLayout, PartKind, Pos, Pos2, StoryRef, WordApp, json};
+use super::{CanvasState, DocLayout, PartKind, Pos, Pos2, StoryRef, WordApp, json, list_level};
 use crate::objects::ObjectGesture;
 
 /// See [`CanvasState::unit_drag`].
@@ -289,7 +289,11 @@ impl CanvasTool for PageTextTool<'_> {
         handle_primary_press(self.app, &pp, mods, hf_zone, hf_enter);
         // A press in the header or footer band keeps the gesture: its release decides a double-click there
         // (`handle_completed_click` enters the header or footer), and a tool that is done gets no release.
-        if over_text || self.app.canvas.dragging || hf_zone.is_some() { ToolAction::Claimed } else { ToolAction::Done }
+        if over_text || self.app.canvas.dragging || self.app.canvas.label_drag.is_some() || hf_zone.is_some() {
+            ToolAction::Claimed
+        } else {
+            ToolAction::Done
+        }
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -297,6 +301,12 @@ impl CanvasTool for PageTextTool<'_> {
         if let Some(mut g) = self.app.canvas.object_gesture.take() {
             g.drag(self.app, &layout, self.body, pointer, cx);
             self.app.canvas.object_gesture = Some(g);
+            return;
+        }
+        if self.app.canvas.label_drag.is_some() {
+            if let Some((page, x, _)) = page_of(self.body.pages, cx.rect.clamp(pointer.pos)) {
+                list_level::drag(self.app, page, x);
+            }
             return;
         }
         if !self.app.canvas.dragging {
@@ -319,6 +329,9 @@ impl CanvasTool for PageTextTool<'_> {
                 self.app.canvas.unit_drag = None;
                 return;
             }
+        }
+        if list_level::end(self.app, false) {
+            return;
         }
         if let Some((page, x, y, clicks)) = self.pointer_at(pointer.pos, pointer.clicks) {
             let story = self.app.session.sel.focus.story;
@@ -349,6 +362,7 @@ impl CanvasTool for PageTextTool<'_> {
         if let Some(g) = self.app.canvas.object_gesture.take() {
             g.cancel(self.app);
         }
+        list_level::end(self.app, true);
         self.app.canvas.dragging = false;
         self.app.canvas.column_drag = None;
         self.app.canvas.unit_drag = None;
@@ -464,6 +478,8 @@ fn handle_primary_press(
     let PagePointer { layout, page, x, y, story, clicks, .. } = *pointer;
     app.canvas.dragging = false;
     app.canvas.unit_drag = None;
+    app.canvas.list_level = None;
+    app.canvas.label_drag = None;
     if clicks <= 1 {
         app.canvas.hf_press_switched = false;
     }
@@ -546,6 +562,11 @@ fn handle_primary_press(
         };
         app.canvas.unit_drag = Some(UnitDrag { unit, from_bar: true, clicks, start, end, last: line });
         app.canvas.dragging = true;
+        return true;
+    }
+    // A click on a number or bullet picks its list level, as in Word (#4282).
+    if clicks <= 1 && !mods.any() && list_level::press(app, layout, page, (x, y), story) {
+        app.canvas.column_drag = None;
         return true;
     }
     let Some(pos) = layout.hit(page, x, y, story) else { return true };
